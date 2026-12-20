@@ -36,8 +36,9 @@ jobs:
 
           os.makedirs("_backup_java", exist_ok=True)
 
+          # الأولوية للمسار الرسمي android/app/src/main/java ليكون الأخير عند النسخ
           sources = []
-          for root_dir in ["android/app/src/main/java", "."]:
+          for root_dir in [".", "android/app/src/main/java"]:
               if not os.path.exists(root_dir):
                   continue
               for r, dirs, files in os.walk(root_dir):
@@ -174,7 +175,6 @@ jobs:
 
           if [ -z "$KEYSTORE_BASE64" ]; then
             echo "❌ خطأ: المتغير KEYSTORE_BASE64 غير موجود في GitHub Secrets!"
-            echo "يرجى لصق محتوى keystore_base64.txt الخاص بالبصمة المعتمدة في Secrets لمنع توليد بصمات جديدة."
             exit 1
           fi
 
@@ -182,9 +182,9 @@ jobs:
           K_ALIAS="${KEY_ALIAS:-pr3releasekey}"
           K_PASS="${KEY_PASSWORD:-PR3Studio@2026}"
 
-          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > signing-bundle/pr3-release.keystore
+          echo "$KEYSTORE_BASE64" | tr -d '\n\r ' | base64 -d > android/app/pr3-release.keystore
 
-          REL_INFO=$(keytool -list -v -keystore signing-bundle/pr3-release.keystore -alias "$K_ALIAS" -storepass "$KS_PASS")
+          REL_INFO=$(keytool -list -v -keystore android/app/pr3-release.keystore -alias "$K_ALIAS" -storepass "$KS_PASS")
           REL_SHA1=$(echo "$REL_INFO" | grep "SHA1:" | head -n 1 | awk '{print $2}')
           REL_SHA256=$(echo "$REL_INFO" | grep "SHA256:" | head -n 1 | awk '{print $2}')
 
@@ -195,16 +195,15 @@ jobs:
             exit 1
           fi
 
-          cp -f signing-bundle/pr3-release.keystore android/app/pr3-release.keystore
-
+          # تصدير الشهادات العامة فقط (دون وضع ملف keystore الخاص داخل signing-bundle)
           keytool -exportcert -rfc \
-            -keystore signing-bundle/pr3-release.keystore \
+            -keystore android/app/pr3-release.keystore \
             -alias "$K_ALIAS" \
             -storepass "$KS_PASS" \
             -file signing-bundle/deployment_cert.pem
 
           keytool -exportcert \
-            -keystore signing-bundle/pr3-release.keystore \
+            -keystore android/app/pr3-release.keystore \
             -alias "$K_ALIAS" \
             -storepass "$KS_PASS" \
             -file signing-bundle/deployment_cert.der
@@ -224,7 +223,7 @@ jobs:
           * **Verified SHA-256:** \`$REL_SHA256\`
           EOF
 
-      - name: حقن صلاحيات سامسونج وخدمة الطباعة وتوحيد التوقيع في Android
+      - name: حقن الصلاحيات وخدمة الطباعة وروابط التطبيق وتوحيد التوقيع في Android
         run: |
           python3 - << 'PYEOF'
           import re
@@ -250,6 +249,15 @@ jobs:
                       </intent-filter>
           """
 
+          app_links_filter = """
+                      <intent-filter android:autoVerify="true">
+                          <action android:name="android.intent.action.VIEW" />
+                          <category android:name="android.intent.category.DEFAULT" />
+                          <category android:name="android.intent.category.BROWSABLE" />
+                          <data android:scheme="https" android:host="karamegy.github.io" />
+                      </intent-filter>
+          """
+
           print_service = """
                   <service
                       android:name=".PR3PrintService"
@@ -265,6 +273,8 @@ jobs:
               manifest = manifest.replace("</manifest>", perms + "\n</manifest>")
           if "ACTION_SEND" not in manifest:
               manifest = manifest.replace("</activity>", share_filter + "\n        </activity>", 1)
+          if "karamegy.github.io" not in manifest:
+              manifest = manifest.replace("</activity>", app_links_filter + "\n        </activity>", 1)
           if "PR3PrintService" not in manifest:
               manifest = manifest.replace("</application>", print_service + "\n    </application>")
 
@@ -278,8 +288,8 @@ jobs:
           gradle = re.sub(r'compileSdk(?:Version)?\s*=?\s*[^\n]+', 'compileSdk 36', gradle, count=1)
           gradle = re.sub(r'minSdk(?:Version)?\s*=?\s*[^\n]+', 'minSdk 24', gradle, count=1)
           gradle = re.sub(r'targetSdk(?:Version)?\s*=?\s*[^\n]+', 'targetSdk 36', gradle, count=1)
-          gradle = re.sub(r'versionCode\s*=?\s*\d+', 'versionCode 80001', gradle, count=1)
-          gradle = re.sub(r'versionName\s*=?\s*"[^"]+"', 'versionName "8.0.0.1"', gradle, count=1)
+          gradle = re.sub(r'versionCode\s*=?\s*\d+', 'versionCode 80002', gradle, count=1)
+          gradle = re.sub(r'versionName\s*=?\s*"[^"]+"', 'versionName "8.0.0.2"', gradle, count=1)
 
           signing_block = """
               lint {
@@ -335,7 +345,7 @@ jobs:
             android/app/build/outputs/bundle/release/app-release.aab
             android/app/build/outputs/apk/debug/app-debug.apk
 
-      - name: رفع شهادات التوقيع الموثقة
+      - name: رفع شهادات التوقيع العامة والبصمات فقط
         uses: actions/upload-artifact@v4
         with:
           name: PR3-Certificates-And-Fingerprints
