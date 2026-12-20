@@ -1,13 +1,17 @@
 package io.github.karamegy.pr3;
 
+import android.Manifest;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.pdf.PdfRenderer;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.util.Base64;
+import androidx.core.app.ActivityCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.PluginHandle;
@@ -22,6 +26,7 @@ public class MainActivity extends BridgeActivity {
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(PR3PrinterPlugin.class);
         super.onCreate(savedInstanceState);
+        requestBluetoothPermissions();
         handleIncomingIntent(getIntent());
     }
 
@@ -30,6 +35,19 @@ public class MainActivity extends BridgeActivity {
         super.onNewIntent(intent);
         setIntent(intent);
         handleIncomingIntent(intent);
+    }
+
+    private void requestBluetoothPermissions() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            String[] perms = {
+                Manifest.permission.BLUETOOTH_CONNECT,
+                Manifest.permission.BLUETOOTH_SCAN
+            };
+            if (ActivityCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT)
+                    != PackageManager.PERMISSION_GRANTED) {
+                ActivityCompat.requestPermissions(this, perms, 101);
+            }
+        }
     }
 
     private void handleIncomingIntent(Intent intent) {
@@ -52,10 +70,11 @@ public class MainActivity extends BridgeActivity {
                 } else if (type.startsWith("image/")) {
                     Uri imageUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
                     if (imageUri == null) return;
-                    InputStream is = getContentResolver().openInputStream(imageUri);
-                    if (is == null) return;
-                    Bitmap bmp = BitmapFactory.decodeStream(is);
-                    is.close();
+                    Bitmap bmp;
+                    try (InputStream is = getContentResolver().openInputStream(imageUri)) {
+                        if (is == null) return;
+                        bmp = BitmapFactory.decodeStream(is);
+                    }
                     if (bmp == null) return;
 
                     int maxWidth = 1152;
@@ -78,22 +97,21 @@ public class MainActivity extends BridgeActivity {
                     Uri pdfUri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
                     if (pdfUri == null) return;
                     File cachePdf = new File(getCacheDir(), "shared_print_" + System.currentTimeMillis() + ".pdf");
-                    InputStream is = getContentResolver().openInputStream(pdfUri);
-                    if (is == null) return;
-                    FileOutputStream fos = new FileOutputStream(cachePdf);
-                    byte[] buf = new byte[4096];
-                    int len;
-                    while ((len = is.read(buf)) > 0) {
-                        fos.write(buf, 0, len);
+                    try (InputStream is = getContentResolver().openInputStream(pdfUri);
+                         FileOutputStream fos = new FileOutputStream(cachePdf)) {
+                        if (is == null) return;
+                        byte[] buf = new byte[4096];
+                        int len;
+                        while ((len = is.read(buf)) > 0) {
+                            fos.write(buf, 0, len);
+                        }
                     }
-                    fos.close();
-                    is.close();
 
-                    ParcelFileDescriptor pfd = ParcelFileDescriptor.open(cachePdf, ParcelFileDescriptor.MODE_READ_ONLY);
-                    PdfRenderer renderer = new PdfRenderer(pfd);
-                    int pageCount = renderer.getPageCount();
-                    renderer.close();
-                    pfd.close();
+                    int pageCount;
+                    try (ParcelFileDescriptor pfd = ParcelFileDescriptor.open(cachePdf, ParcelFileDescriptor.MODE_READ_ONLY);
+                         PdfRenderer renderer = new PdfRenderer(pfd)) {
+                        pageCount = renderer.getPageCount();
+                    }
 
                     payload.put("type", "pdf");
                     payload.put("path", cachePdf.getAbsolutePath());
