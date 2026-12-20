@@ -98,7 +98,7 @@ public class PR3PrintService extends PrintService {
                     if (escpPayload.length > 0) {
                         PR3PrinterPlugin.writeChunked(escpPayload, "");
                         if (i + 1 < pageCount) {
-                            Thread.sleep(500);
+                            Thread.sleep(400);
                         }
                     }
                 }
@@ -129,44 +129,15 @@ public class PR3PrintService extends PrintService {
         int[] pixels = new int[w * h];
         bmp.getPixels(pixels, 0, w, 0, 0, w, h);
 
-        int[] gray = new int[w * h];
-        for (int i = 0; i < pixels.length; i++) {
-            int px = pixels[i];
-            gray[i] = (((px >> 16) & 0xFF) * 30 + ((px >> 8) & 0xFF) * 59 + (px & 0xFF) * 11) / 100;
-        }
-
-        // حساب المتوسط المحلي (Integral Image) لتوضيح نصوص الـ PDF وإزالة الظلال الرمادية
-        int stride = w + 1;
-        long[] sat = new long[stride * (h + 1)];
-        for (int y = 0; y < h; y++) {
-            long rowSum = 0;
-            int rowOff = y * w;
-            int satRow = (y + 1) * stride;
-            int prevSatRow = y * stride;
-            for (int x = 0; x < w; x++) {
-                rowSum += gray[rowOff + x];
-                sat[satRow + x + 1] = sat[prevSatRow + x + 1] + rowSum;
-            }
-        }
-
-        int radius = 10;
         int lastBlackY = -1;
         byte[] mono = new byte[w * h];
         for (int y = 0; y < h; y++) {
-            int y1 = Math.max(0, y - radius);
-            int y2 = Math.min(h - 1, y + radius);
-            int satY1 = y1 * stride;
-            int satY2 = (y2 + 1) * stride;
+            int rowBase = y * w;
             for (int x = 0; x < w; x++) {
-                int x1 = Math.max(0, x - radius);
-                int x2 = Math.min(w - 1, x + radius);
-                int count = (x2 - x1 + 1) * (y2 - y1 + 1);
-                long sum = sat[satY2 + x2 + 1] - sat[satY1 + x2 + 1] - sat[satY2 + x1] + sat[satY1 + x1];
-                int localMean = (int) (sum / count);
-                int val = gray[y * w + x];
-
-                if (val < localMean - 22 || val < 90) {
-                    mono[y * w + x] = 1;
+                int px = pixels[rowBase + x];
+                int lum = (((px >> 16) & 0xFF) * 30 + ((px >> 8) & 0xFF) * 59 + (px & 0xFF) * 11) / 100;
+                if (lum < 150) {
+                    mono[rowBase + x] = 1;
                     lastBlackY = y;
                 }
             }
@@ -177,10 +148,9 @@ public class PR3PrintService extends PrintService {
         }
 
         int trimmedH = Math.min(h, lastBlackY + 24);
-        applyThermalSafetyRelief(mono, w, trimmedH);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(4 + trimmedH * bytesPerRow + 5);
 
         // أمر ESC V واحد متصل بترتيب Big-Endian الصحيح لطابعة Intermec PR3
-        ByteArrayOutputStream out = new ByteArrayOutputStream(4 + trimmedH * bytesPerRow + 5);
         out.write(0x1B); // ESC
         out.write(0x56); // V
         out.write((trimmedH >> 8) & 0xFF); // High Byte (MSB)
@@ -199,36 +169,12 @@ public class PR3PrintService extends PrintService {
             }
         }
 
-        // تغذية نظيفة بدون طباعة حرف H
+        // تغذية نظيفة بأسطر فارغة بدون طباعة حرف H
         out.write(0x0D);
         out.write(0x0A);
         out.write(0x0A);
         out.write(0x0A);
         out.write(0x0A);
         return out.toByteArray();
-    }
-
-    private void applyThermalSafetyRelief(byte[] mono, int width, int height) {
-        byte[] copy = mono.clone();
-        for (int y = 2; y < height - 2; y++) {
-            int rowBlack = 0;
-            int rowOff = y * width;
-            for (int x = 0; x < width; x++) rowBlack += copy[rowOff + x];
-            if (rowBlack < width * 0.42f) continue;
-
-            for (int x = 2; x < width - 2; x++) {
-                int idx = rowOff + x;
-                if (copy[idx] != 1) continue;
-                if (copy[idx - 1] == 1 && copy[idx + 1] == 1 &&
-                        copy[idx - 2] == 1 && copy[idx + 2] == 1 &&
-                        copy[idx - width] == 1 && copy[idx + width] == 1) {
-                    int mx = x & 3;
-                    int my = y & 3;
-                    if ((mx == 0 && my == 0) || (mx == 2 && my == 2)) {
-                        mono[idx] = 0;
-                    }
-                }
-            }
-        }
     }
 }
