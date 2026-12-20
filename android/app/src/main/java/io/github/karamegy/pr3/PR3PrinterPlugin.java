@@ -106,15 +106,6 @@ public class PR3PrinterPlugin extends Plugin {
         sharedOut = sharedSocket.getOutputStream();
         sharedIn = sharedSocket.getInputStream();
         connectedName = device.getName() != null ? device.getName() : "Intermec PR3";
-        drainInputQuietly();
-    }
-
-    private static void drainInputQuietly() {
-        try {
-            while (sharedIn != null && sharedIn.available() > 0) {
-                sharedIn.read();
-            }
-        } catch (Exception ignored) {}
     }
 
     public static synchronized void writeChunked(byte[] bytes, String targetMac) throws Exception {
@@ -129,42 +120,14 @@ public class PR3PrinterPlugin extends Plugin {
         }
     }
 
-    /**
-     * ضخ ذكي متكيف مع كثافة السواد:
-     * - الحزم الصغيرة القادمة من app.js (<= 256 بايت) تُكتب فوراً دون تأخير مزدوج.
-     * - الصفحات الكاملة (مثل PR3PrintService) تُقسّم إلى 256 بايت مع تهدئة وتبريد حراري تلقائي.
-     */
     private static void sendPaced(byte[] bytes) throws Exception {
-        drainInputQuietly();
-
-        final int chunkSize = 256;
-        if (bytes.length <= chunkSize) {
-            sharedOut.write(bytes, 0, bytes.length);
-            sharedOut.flush();
-            return;
-        }
-
-        float heatAccumulator = 0f;
+        int chunkSize = 512;
         for (int i = 0; i < bytes.length; i += chunkSize) {
             int len = Math.min(chunkSize, bytes.length - i);
-
-            int blackBits = 0;
-            for (int k = i; k < i + len; k++) {
-                blackBits += Integer.bitCount(bytes[k] & 0xFF);
-            }
-            float density = (float) blackBits / (len * 8f);
-
             sharedOut.write(bytes, i, len);
             sharedOut.flush();
-
             if (i + len < bytes.length) {
-                long delayMs = 22L + Math.round(density * 110f);
-                heatAccumulator += density;
-                if (heatAccumulator > 5.5f) {
-                    delayMs += 160L;
-                    heatAccumulator = 0f;
-                }
-                Thread.sleep(delayMs);
+                Thread.sleep(40);
             }
         }
     }
@@ -258,7 +221,9 @@ public class PR3PrinterPlugin extends Plugin {
         getBridge().execute(() -> {
             try {
                 ensureConnected(mac);
-                drainInputQuietly();
+                while (sharedIn != null && sharedIn.available() > 0) {
+                    sharedIn.read();
+                }
 
                 JSObject ret = new JSObject();
                 ret.put("name", connectedName);
