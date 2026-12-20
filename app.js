@@ -1,10 +1,9 @@
 /**
- * Intermec PR3 Thermal Print Engine Pro v7 (80mm / 576px & 58mm / 384px @ 203 DPI)
- * محرك طباعة حرارية متكامل لطابعة Intermec PR3:
- * - وضع الفواتير والـ PDF الذكي (Adaptive Document) لإزالة الظلال وتوضيح الخط العربي
- * - وضع الصور HD (Atkinson) و Floyd ثنائي الاتجاه مع ضبط Gamma والحدة
- * - حماية حرارية ذكية وإرسال تكيفي حسب كثافة السواد لمنع انقطاع ربع/نصف الورقة
- * - إزالة حرف H المطبوع أسفل الورقة في وضع Intermec ESC/P
+ * Intermec PR3 Thermal Print Engine Pro v6.1 (80mm / 576px & 58mm / 384px @ 203 DPI)
+ * المحرك المستقر والأصلي لطابعة Intermec PR3:
+ * يدعم مقاسي الورق 80mm و 58mm، الأعمدة المزدوجة (||)، الشعار، الترقيم، سجل الفواتير،
+ * تدوير الصور، Intermec ESC/P (ESC V Big-Endian)، CPCL، و ESC/POS.
+ * مع تغذية ورق نظيفة بدون طباعة حرف H وإرسال مستقر بحزم 512 بايت دون تعليق.
  */
 
 const PAPER_WIDTHS = {
@@ -13,19 +12,6 @@ const PAPER_WIDTHS = {
 };
 
 const PR3_HEAD_BYTES = 72; // العرض الفيزيائي الكامل لرأس طابعة Intermec PR3 (576 نقطة)
-const VALID_DITHER_MODES = ["smart_doc", "atkinson", "floyd", "threshold"];
-
-// جدول سريع لحساب عدد النقاط السوداء في كل بايت (للإرسال التكيفي ومنع امتلاء البافر)
-const BIT_COUNT_LUT = new Uint8Array(256);
-for (let i = 0; i < 256; i++) {
-  let c = i;
-  let n = 0;
-  while (c) {
-    n += c & 1;
-    c >>= 1;
-  }
-  BIT_COUNT_LUT[i] = n;
-}
 
 const DEFAULT_TEMPLATES = [
   {
@@ -66,6 +52,12 @@ const state = {
   history: [],
 };
 
+let sliderRenderTimer = null;
+function scheduleRenderCurrentView() {
+  clearTimeout(sliderRenderTimer);
+  sliderRenderTimer = setTimeout(() => renderCurrentView(), 50);
+}
+
 function getPrinterWidth() {
   return PAPER_WIDTHS[state.paperSize] || 576;
 }
@@ -97,7 +89,6 @@ const els = {
   darknessVal: document.getElementById("darknessVal"),
   autoCropCheck: document.getElementById("autoCropCheck"),
   borderFrameCheck: document.getElementById("borderFrameCheck"),
-  thermalSafeCheck: document.getElementById("thermalSafeCheck"),
   templateSelect: document.getElementById("templateSelect"),
   btnSaveTemplate: document.getElementById("btnSaveTemplate"),
   btnDeleteTemplate: document.getElementById("btnDeleteTemplate"),
@@ -195,8 +186,7 @@ function updateCanvasDimensionLabels(height) {
 
 function loadSavedSettings() {
   const saved = JSON.parse(
-    localStorage.getItem("pr3_settings_v7") ||
-      localStorage.getItem("pr3_settings_v6") ||
+    localStorage.getItem("pr3_settings_v6") ||
       localStorage.getItem("pr3_settings_v5") ||
       localStorage.getItem("pr3_settings_v4") ||
       "{}"
@@ -215,10 +205,10 @@ function loadSavedSettings() {
     els.paperSizeSelect.value = state.paperSize;
   }
 
-  if (saved.dither && VALID_DITHER_MODES.includes(saved.dither)) {
+  if (saved.dither && ["threshold", "floyd"].includes(saved.dither)) {
     els.ditherSelect.value = saved.dither;
   } else {
-    els.ditherSelect.value = "smart_doc";
+    els.ditherSelect.value = "threshold";
   }
 
   if (saved.threshold) {
@@ -230,9 +220,6 @@ function loadSavedSettings() {
     els.darknessVal.textContent = saved.darkness;
   }
   if (typeof saved.borderFrame === "boolean") els.borderFrameCheck.checked = saved.borderFrame;
-  if (typeof saved.thermalSafe === "boolean" && els.thermalSafeCheck) {
-    els.thermalSafeCheck.checked = saved.thermalSafe;
-  }
   if (saved.receiptLang) els.receiptLangSelect.value = saved.receiptLang;
 
   els.deviceMacInput.value = (saved.mac || "88:6B:0F:AF:F8:4F").trim();
@@ -245,6 +232,9 @@ function loadSavedSettings() {
   els.seqCounterInput.value = state.seqCounter;
   els.nextSeqDisplay.textContent = state.seqCounter;
   els.barcodeInput.value = `INV-${state.seqCounter}`;
+
+  // إزالة الإعدادات التجريبية القديمة إن وجدت لضمان عدم التعارض
+  localStorage.removeItem("pr3_settings_v7");
 }
 
 function saveSettings(silent = false) {
@@ -261,7 +251,6 @@ function saveSettings(silent = false) {
     threshold: els.thresholdRange.value,
     darkness: els.darknessRange.value,
     borderFrame: els.borderFrameCheck.checked,
-    thermalSafe: els.thermalSafeCheck ? els.thermalSafeCheck.checked : true,
     receiptLang: els.receiptLangSelect.value,
     mac: els.deviceMacInput.value.trim(),
     storeTitle: els.storeTitle.value,
@@ -270,7 +259,7 @@ function saveSettings(silent = false) {
     autoConnectBoot: els.autoConnectBootCheck.checked,
     autoPrintShare: els.autoPrintShareCheck.checked,
   };
-  localStorage.setItem("pr3_settings_v7", JSON.stringify(data));
+  localStorage.setItem("pr3_settings_v6", JSON.stringify(data));
   if (!silent) showToast(`تم حفظ الإعدادات (ورق ${state.paperSize} مم)`);
 }
 
@@ -320,7 +309,7 @@ function clearSavedLogo() {
 
 function detectTransportBridge() {
   if (window.Capacitor?.Plugins?.PR3Printer) {
-    els.bridgeModeText.textContent = "Native SPP (حماية حرارية ذكية)";
+    els.bridgeModeText.textContent = "Samsung Native SPP (تلقائي بالخلفية)";
   } else if (navigator.bluetooth) {
     els.bridgeModeText.textContent = "Web Bluetooth API";
   } else {
@@ -554,27 +543,25 @@ function bindEvents() {
 
   els.fontSizeRange.addEventListener("input", () => {
     els.fontSizeVal.textContent = els.fontSizeRange.value;
-    renderReceiptToCanvas();
+    scheduleRenderCurrentView();
   });
 
   els.thresholdRange.addEventListener("input", () => {
     els.thresholdVal.textContent = els.thresholdRange.value;
-    renderCurrentView();
+    scheduleRenderCurrentView();
   });
 
   els.darknessRange.addEventListener("input", () => {
     els.darknessVal.textContent = els.darknessRange.value;
-    renderCurrentView();
+    scheduleRenderCurrentView();
   });
 
-  [els.ditherSelect, els.autoCropCheck, els.borderFrameCheck, els.thermalSafeCheck]
-    .filter(Boolean)
-    .forEach((el) => {
-      el.addEventListener("change", () => {
-        saveSettings(true);
-        renderCurrentView();
-      });
+  [els.ditherSelect, els.autoCropCheck, els.borderFrameCheck].forEach((el) => {
+    el.addEventListener("change", () => {
+      saveSettings(true);
+      renderCurrentView();
     });
+  });
 
   els.protocolSelect.addEventListener("change", () => saveSettings(true));
 
@@ -1053,7 +1040,7 @@ function rsComputeEC(data, ecCount) {
 }
 
 // ==========================================
-// 4. معالجة الصور، التدوير، ملفات PDF، ومحرك الجودة الحراري
+// 4. معالجة الصور، التدوير، وملفات PDF
 // ==========================================
 async function handleFileUpload(e) {
   const file = e.target.files[0];
@@ -1182,142 +1169,19 @@ function renderImageToCanvas(img) {
   applyMonochromeFilter(false);
 }
 
-function computeLocalMean(gray, width, height, radius) {
-  const stride = width + 1;
-  const sat = new Float64Array(stride * (height + 1));
-  for (let y = 0; y < height; y++) {
-    let rowSum = 0;
-    const rowOff = y * width;
-    const satRow = (y + 1) * stride;
-    const prevSatRow = y * stride;
-    for (let x = 0; x < width; x++) {
-      rowSum += gray[rowOff + x];
-      sat[satRow + x + 1] = sat[prevSatRow + x + 1] + rowSum;
-    }
-  }
-  const mean = new Float32Array(width * height);
-  for (let y = 0; y < height; y++) {
-    const y1 = Math.max(0, y - radius);
-    const y2 = Math.min(height - 1, y + radius);
-    const satY1 = y1 * stride;
-    const satY2 = (y2 + 1) * stride;
-    for (let x = 0; x < width; x++) {
-      const x1 = Math.max(0, x - radius);
-      const x2 = Math.min(width - 1, x + radius);
-      const count = (x2 - x1 + 1) * (y2 - y1 + 1);
-      const sum = sat[satY2 + x2 + 1] - sat[satY1 + x2 + 1] - sat[satY2 + x1] + sat[satY1 + x1];
-      mean[y * width + x] = sum / count;
-    }
-  }
-  return mean;
-}
-
-function enhancePhotoGray(gray, width, height, darkness, thresholdVal) {
-  const len = width * height;
-
-  // 1) توسيع تلقائي لنطاق التباين (2% - 98%) لمنع البهتان أو التكتل الأسود
-  const hist = new Uint32Array(256);
-  for (let i = 0; i < len; i++) {
-    hist[Math.max(0, Math.min(255, gray[i] | 0))]++;
-  }
-  let lo = 0;
-  let hi = 255;
-  let acc = 0;
-  const lowCut = len * 0.02;
-  const highCut = len * 0.98;
-  for (let i = 0; i < 256; i++) {
-    acc += hist[i];
-    if (acc >= lowCut) {
-      lo = i;
-      break;
-    }
-  }
-  acc = 0;
-  for (let i = 0; i < 256; i++) {
-    acc += hist[i];
-    if (acc >= highCut) {
-      hi = i;
-      break;
-    }
-  }
-  const span = Math.max(24, hi - lo);
-
-  // 2) فصل حرارة الرأس (Gamma) عن التباين (إزاحة السطوع)
-  const gamma = Math.max(0.55, Math.min(1.65, 1.35 - (darkness - 1) * 0.08));
-  const brightShift = (135 - thresholdVal) * 0.65;
-
-  const adjusted = new Float32Array(len);
-  for (let i = 0; i < len; i++) {
-    let norm = (gray[i] - lo) / span;
-    norm = Math.max(0, Math.min(1, norm));
-    const val = Math.pow(norm, gamma) * 255 + brightShift;
-    adjusted[i] = Math.max(0, Math.min(255, val));
-  }
-
-  // 3) زيادة حدة خفيفة (Unsharp Mask) لإبراز التفاصيل على دقة 203 DPI
-  const out = new Float32Array(len);
-  const amount = 0.45;
-  for (let y = 0; y < height; y++) {
-    const yUp = Math.max(0, y - 1) * width;
-    const yMid = y * width;
-    const yDn = Math.min(height - 1, y + 1) * width;
-    for (let x = 0; x < width; x++) {
-      const xL = Math.max(0, x - 1);
-      const xR = Math.min(width - 1, x + 1);
-      const blur =
-        (adjusted[yUp + x] +
-          adjusted[yDn + x] +
-          adjusted[yMid + xL] +
-          adjusted[yMid + xR] +
-          adjusted[yMid + x] * 4) /
-        8;
-      const sharp = adjusted[yMid + x] + (adjusted[yMid + x] - blur) * amount;
-      out[yMid + x] = Math.max(0, Math.min(255, sharp));
-    }
-  }
-  return out;
-}
-
-function applyThermalSafetyRelief(mono, width, height) {
-  // تخفيف دقيق (12.5%) داخل الكتل السوداء المصمتة فقط لحماية الرأس والبطارية دون المساس بالنصوص
-  const copy = new Uint8Array(mono);
-  for (let y = 2; y < height - 2; y++) {
-    let rowBlack = 0;
-    const rowOff = y * width;
-    for (let x = 0; x < width; x++) rowBlack += copy[rowOff + x];
-
-    if (rowBlack < width * 0.42) continue;
-
-    for (let x = 2; x < width - 2; x++) {
-      const idx = rowOff + x;
-      if (copy[idx] !== 1) continue;
-      if (
-        copy[idx - 1] === 1 &&
-        copy[idx + 1] === 1 &&
-        copy[idx - 2] === 1 &&
-        copy[idx + 2] === 1 &&
-        copy[idx - width] === 1 &&
-        copy[idx + width] === 1
-      ) {
-        const mx = x & 3;
-        const my = y & 3;
-        if ((mx === 0 && my === 0) || (mx === 2 && my === 2)) {
-          mono[idx] = 0;
-        }
-      }
-    }
-  }
-}
-
 function applyMonochromeFilter(forceSharpText = false) {
   const width = els.canvas.width;
-  const height = els.canvas.height;
+  let height = els.canvas.height;
   const imgData = ctx.getImageData(0, 0, width, height);
   const data = imgData.data;
 
   const darkness = parseInt(els.darknessRange.value, 10);
-  const baseThreshold = parseInt(els.thresholdRange.value, 10);
-  const mode = forceSharpText ? "receipt" : els.ditherSelect.value;
+  const darknessBias = (darkness - 5) * 6;
+  const baseThreshold = forceSharpText
+    ? Math.max(150, parseInt(els.thresholdRange.value, 10))
+    : parseInt(els.thresholdRange.value, 10);
+  const threshold = Math.min(235, Math.max(40, baseThreshold + darknessBias));
+  const useDither = !forceSharpText && els.ditherSelect.value === "floyd";
 
   const gray = new Float32Array(width * height);
   for (let i = 0, p = 0; i < data.length; i += 4, p++) {
@@ -1329,82 +1193,23 @@ function applyMonochromeFilter(forceSharpText = false) {
   }
 
   const mono = new Uint8Array(width * height);
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const idx = y * width + x;
+      const oldPixel = gray[idx];
+      const newPixel = oldPixel < threshold ? 0 : 255;
+      mono[idx] = newPixel === 0 ? 1 : 0;
 
-  if (mode === "receipt") {
-    const receiptThreshold = Math.min(
-      220,
-      Math.max(120, 145 + (darkness - 5) * 9 + (baseThreshold - 135) * 0.4)
-    );
-    for (let i = 0; i < gray.length; i++) {
-      mono[i] = gray[i] < receiptThreshold ? 1 : 0;
-    }
-  } else if (mode === "smart_doc") {
-    const localMean = computeLocalMean(gray, width, height, 10);
-    const sensitivity = Math.max(
-      6,
-      Math.min(36, 26 - (darkness - 5) * 2.2 - (baseThreshold - 135) * 0.12)
-    );
-    const darkFloor = Math.min(185, Math.max(85, baseThreshold + (darkness - 5) * 4));
-    for (let i = 0; i < gray.length; i++) {
-      const val = gray[i];
-      mono[i] = val < localMean[i] - sensitivity || val < darkFloor * 0.62 ? 1 : 0;
-    }
-  } else if (mode === "atkinson") {
-    const enhanced = enhancePhotoGray(gray, width, height, darkness, baseThreshold);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const idx = y * width + x;
-        const oldPixel = enhanced[idx];
-        const newPixel = oldPixel < 128 ? 0 : 255;
-        mono[idx] = newPixel === 0 ? 1 : 0;
-
-        const err8 = (oldPixel - newPixel) / 8;
-        if (x + 1 < width) enhanced[idx + 1] += err8;
-        if (x + 2 < width) enhanced[idx + 2] += err8;
-        if (y + 1 < height) {
-          if (x > 0) enhanced[idx + width - 1] += err8;
-          enhanced[idx + width] += err8;
-          if (x + 1 < width) enhanced[idx + width + 1] += err8;
-        }
-        if (y + 2 < height) {
-          enhanced[idx + width * 2] += err8;
-        }
-      }
-    }
-  } else if (mode === "floyd") {
-    const enhanced = enhancePhotoGray(gray, width, height, darkness, baseThreshold);
-    for (let y = 0; y < height; y++) {
-      const leftToRight = (y & 1) === 0;
-      const startX = leftToRight ? 0 : width - 1;
-      const endX = leftToRight ? width : -1;
-      const dir = leftToRight ? 1 : -1;
-
-      for (let x = startX; x !== endX; x += dir) {
-        const idx = y * width + x;
-        const oldPixel = enhanced[idx];
-        const newPixel = oldPixel < 128 ? 0 : 255;
-        mono[idx] = newPixel === 0 ? 1 : 0;
-
+      if (useDither) {
         const err = oldPixel - newPixel;
-        const nx = x + dir;
-        const px = x - dir;
-        if (nx >= 0 && nx < width) enhanced[idx + dir] += (err * 7) / 16;
+        if (x + 1 < width) gray[idx + 1] += (err * 7) / 16;
         if (y + 1 < height) {
-          if (px >= 0 && px < width) enhanced[idx + width - dir] += (err * 3) / 16;
-          enhanced[idx + width] += (err * 5) / 16;
-          if (nx >= 0 && nx < width) enhanced[idx + width + dir] += (err * 1) / 16;
+          if (x > 0) gray[idx + width - 1] += (err * 3) / 16;
+          gray[idx + width] += (err * 5) / 16;
+          if (x + 1 < width) gray[idx + width + 1] += (err * 1) / 16;
         }
       }
     }
-  } else {
-    const safeThreshold = Math.min(205, Math.max(45, baseThreshold + (darkness - 5) * 4));
-    for (let i = 0; i < gray.length; i++) {
-      mono[i] = gray[i] < safeThreshold ? 1 : 0;
-    }
-  }
-
-  if (!forceSharpText && (!els.thermalSafeCheck || els.thermalSafeCheck.checked)) {
-    applyThermalSafetyRelief(mono, width, height);
   }
 
   let trimmedHeight = height;
@@ -1501,7 +1306,7 @@ function buildPrinterPayload() {
       }
     }
 
-    // تغذية نظيفة بأسطر فارغة بدون طباعة حرف H
+    // تغذية ورق نظيفة بأسطر فارغة بدون طباعة حرف H
     const endOffset = 4 + h * PR3_HEAD_BYTES;
     payload[endOffset] = 0x0d;
     payload[endOffset + 1] = 0x0a;
@@ -1573,7 +1378,7 @@ function concatUint8Arrays(arrays) {
 }
 
 // ==========================================
-// 6. الاتصال التلقائي والطباعة التكيفية مع شريط التقدم
+// 6. الاتصال التلقائي والطباعة المتعددة مع شريط التقدم
 // ==========================================
 async function connectPrinter(silent = false) {
   if (state.connecting) return;
@@ -1647,36 +1452,20 @@ async function queryPrinterTelemetry() {
 
 async function sendBytesToPrinter(bytes, onProgress) {
   if (window.Capacitor?.Plugins?.PR3Printer) {
-    // حزم صغيرة (256 بايت) + تأخير تكيفي حسب كثافة السواد لحماية بافر وبطارية PR3
-    const CHUNK_SIZE = 256;
+    const isDither = state.activeTab === "fileTab" && els.ditherSelect.value === "floyd";
+    const CHUNK_SIZE = 512;
+    const DELAY_MS = isDither ? 75 : 45;
     const mac = els.deviceMacInput.value.trim();
-    let heatAccumulator = 0;
 
     for (let i = 0; i < bytes.length; i += CHUNK_SIZE) {
       const slice = bytes.slice(i, i + CHUNK_SIZE);
-
-      let blackBits = 0;
-      for (let b = 0; b < slice.length; b++) {
-        blackBits += BIT_COUNT_LUT[slice[b]];
-      }
-      const density = blackBits / (slice.length * 8);
-
       const base64 = uint8ToBase64(slice);
       await window.Capacitor.Plugins.PR3Printer.write({ data: base64, mac });
-
       if (onProgress) {
         onProgress(Math.min(100, Math.round(((i + slice.length) / bytes.length) * 100)));
       }
-
       if (i + CHUNK_SIZE < bytes.length) {
-        let delayMs = 22 + Math.round(density * 110);
-        heatAccumulator += density;
-
-        if (heatAccumulator > 5.5) {
-          delayMs += 160;
-          heatAccumulator = 0;
-        }
-        await new Promise((r) => setTimeout(r, delayMs));
+        await new Promise((r) => setTimeout(r, DELAY_MS));
       }
     }
 
@@ -1721,7 +1510,7 @@ async function printCurrentCanvas() {
         els.printProgressBar.style.width = `${overall}%`;
       });
       if (c < copies) {
-        await new Promise((r) => setTimeout(r, 550));
+        await new Promise((r) => setTimeout(r, 450));
       }
     }
 
