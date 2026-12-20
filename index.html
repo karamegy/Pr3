@@ -474,12 +474,10 @@
       </div>
 
       <div class="field" style="margin-bottom: 10px;">
-        <label for="ditherSelect">وضع جودة الصورة والمستندات</label>
+        <label for="ditherSelect">معالجة الصورة</label>
         <select id="ditherSelect">
-          <option value="smart_doc" selected>ذكي للفواتير والـ PDF (توضيح النصوص وإزالة الظلال)</option>
-          <option value="atkinson">صور وبورتريه HD (Atkinson - حاد وآمن للبطارية)</option>
-          <option value="floyd">تدرج نقطي ناعم (Floyd المحسّن)</option>
-          <option value="threshold">الحد الحاد (نصوص وباركود فقط)</option>
+          <option value="threshold" selected>الحد الحاد (نصوص وفواتير)</option>
+          <option value="floyd">تدرج نقطي (صور وشعارات)</option>
         </select>
       </div>
 
@@ -503,10 +501,6 @@
           <label class="checkbox-label">
             <input type="checkbox" id="borderFrameCheck" />
             <span>إطار خارجي</span>
-          </label>
-          <label class="checkbox-label" title="يمنع توقف الطابعة عند ربع أو نصف الورقة مع الصور الغامقة">
-            <input type="checkbox" id="thermalSafeCheck" checked />
-            <span>حماية الانقطاع</span>
           </label>
         </div>
         <div class="mini-actions">
